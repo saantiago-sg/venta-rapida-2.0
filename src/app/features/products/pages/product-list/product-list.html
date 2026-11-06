@@ -247,7 +247,7 @@
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div class="flex flex-col gap-1">
         <label class="text-sm text-text-secondary">Nombre</label>
-        <input type="text" pInputText formControlName="name" class="w-full" />
+        <input #nameInput type="text" pInputText formControlName="name" class="w-full" />
       </div>
       <div class="flex flex-col gap-1">
         <label class="text-sm text-text-secondary">Código de barras (opcional)</label>
@@ -257,6 +257,7 @@
             pInputText
             formControlName="barcode"
             placeholder="Escaneá o escribí a mano"
+            (keydown.enter)="$event.preventDefault(); !nameInput.value.trim() && nameInput.focus()"
             class="w-full"
             [class.pr-11]="cameraAvailable"
           />
