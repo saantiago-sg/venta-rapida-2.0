@@ -11,6 +11,7 @@ import { AuthStore } from '../../../../core/auth/auth.store';
 import { PaymentMethodsStore } from '../../../settings/state/payment-methods.store';
 import { BusinessSettingsStore } from '../../../settings/state/business-settings.store';
 import { ProductsStore } from '../../../products/state/products.store';
+import { ProductImportDialog } from '../../../products/components/product-import-dialog/product-import-dialog';
 
 const SALE_TYPE_OPTIONS = [
   { label: 'Por unidad', value: 'unit' as const },
@@ -29,7 +30,8 @@ type Step = 1 | 2 | 3 | 4;
     InputNumberModule,
     InputTextModule,
     SelectModule,
-    ToggleSwitchModule
+    ToggleSwitchModule,
+    ProductImportDialog
   ],
   templateUrl: './onboarding-page.html'
 })
@@ -54,6 +56,7 @@ export class OnboardingPage {
   protected readonly addedCount = signal(0);
   protected readonly saving = signal(false);
   protected readonly errorMessage = signal<string | null>(null);
+  protected readonly importDialogVisible = signal(false);
 
   protected goTo(step: Step): void {
     this.step.set(step);
@@ -96,6 +99,10 @@ export class OnboardingPage {
     } finally {
       this.saving.set(false);
     }
+  }
+
+  protected onProductsImported(count: number): void {
+    this.addedCount.update((n) => n + count);
   }
 
   protected async onSkipAll(): Promise<void> {

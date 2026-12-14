@@ -85,6 +85,15 @@
               />
             </form>
 
+            <button
+              type="button"
+              (click)="importDialogVisible.set(true)"
+              class="text-sm text-brand font-medium hover:underline w-fit flex items-center gap-1.5"
+            >
+              <i class="pi pi-file-excel"></i>
+              ¿Tenés tus productos en un Excel? Importalos
+            </button>
+
             @if (addedCount() > 0) {
               <p class="text-sm text-success flex items-center gap-1.5">
                 <i class="pi pi-check-circle"></i>
@@ -167,3 +176,9 @@
     }
   </div>
 </div>
+
+<app-product-import-dialog
+  [visible]="importDialogVisible()"
+  (visibleChange)="importDialogVisible.set($event)"
+  (imported)="onProductsImported($event)"
+/>

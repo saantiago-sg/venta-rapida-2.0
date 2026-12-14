@@ -3,7 +3,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { AuthStore } from '../../../core/auth/auth.store';
 import { isNetworkError } from '../../../core/offline/network-error';
 import { readProductCache, writeProductCache } from '../data-access/product-cache';
-import { ProductRepository } from '../data-access/product.repository';
+import { ProductImportOutcome, ProductRepository } from '../data-access/product.repository';
 import { Product, ProductComponent, ProductFormValue } from '../data-access/models';
 
 @Injectable({ providedIn: 'root' })
@@ -87,6 +87,14 @@ export class ProductsStore {
   async delete(id: string): Promise<void> {
     await this.repository.delete(id);
     this.updateProducts((list) => list.filter((p) => p.id !== id));
+  }
+
+  // Sin merge local: el import recarga el catalogo entero una sola vez al terminar todas las
+  // tandas (ver ProductImportDialog.onConfirmImport), en vez de tocar la lista fila por fila.
+  async importBatch(rows: Record<string, unknown>[]): Promise<ProductImportOutcome[]> {
+    const businessId = this.authStore.activeBusinessId();
+    if (!businessId) throw new Error('No hay un negocio activo.');
+    return this.repository.importBatch(businessId, rows);
   }
 
   async setActive(id: string, active: boolean): Promise<void> {

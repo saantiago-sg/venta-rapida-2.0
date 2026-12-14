@@ -34,6 +34,14 @@ interface ProductComponentRow {
 const SELECT_COLUMNS =
   'id, business_id, category_id, tax_id, name, barcode, sale_type, price, cost, stock, track_stock, active, is_combo, expiration_date, categories(name), taxes(name, rate)';
 
+// Resultado por fila de la RPC import_products (ver migracion 20261214120000_import_products).
+export interface ProductImportOutcome {
+  row_number: number;
+  outcome: 'created' | 'updated' | 'error';
+  product_id?: string;
+  error?: string;
+}
+
 export class ProductInComboError extends Error {
   constructor(readonly comboName: string) {
     super(`Es parte del combo "${comboName}"`);
@@ -159,6 +167,14 @@ export class ProductRepository {
       .single();
     if (fetchError) throw fetchError;
     return mapRow(data as unknown as ProductRow);
+  }
+
+  // Una tanda del import (hasta 200 filas) en un solo request. Cada fila se guarda o falla por
+  // separado del lado de la base; el formato de cada fila lo arma buildImportPayload.
+  async importBatch(businessId: string, rows: Record<string, unknown>[]): Promise<ProductImportOutcome[]> {
+    const { data, error } = await this.supabase.rpc('import_products', { p_business_id: businessId, p_rows: rows });
+    if (error) throw error;
+    return (data ?? []) as ProductImportOutcome[];
   }
 
   async setActive(id: string, active: boolean): Promise<void> {

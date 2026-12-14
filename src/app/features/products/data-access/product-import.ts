@@ -1,7 +1,9 @@
 import { Category, Product, SaleType } from './models';
+import { normalizeText, parseNumberCell } from './product-import-mapping';
 
-// Orden fijo de columnas, tanto para la plantilla que se descarga como para el parseo del
-// archivo subido -- mas simple y menos propenso a errores que matchear headers por nombre.
+// Plantilla opcional para descargar. El import ya no depende de este orden: los encabezados
+// se reconocen por sinonimos (ver product-import-mapping.ts), asi que la plantilla se
+// auto-asigna completa.
 const TEMPLATE_HEADERS = [
   'Nombre',
   'Código de barras',
@@ -37,9 +39,36 @@ export interface ProductImportRawRow {
   taxName: string | null;
   initialStock: number | null;
   trackStockRaw: string | null;
+  // Valor de "Controla stock" cuando la celda esta vacia o la columna no se asigno.
+  trackStockDefault: boolean;
+  // Celdas con contenido que no se pudo interpretar (ej. precio "consultar"). Se muestran tal
+  // cual en la revision, en vez de un generico "Falta el precio".
+  cellErrors: Partial<Record<'price' | 'cost' | 'stock' | 'barcode', string>>;
 }
 
-export type ProductImportRowAction = 'create' | 'update' | 'error';
+// 'unchanged': coincide con un producto existente y la fila no cambia nada -- no se guarda.
+export type ProductImportRowAction = 'create' | 'update' | 'unchanged' | 'error';
+
+// Campos que el import puede cambiar en un producto existente. Solo viajan a la base los que
+// cambian: una columna no asignada o una celda vacia no tocan el dato guardado (si no, una
+// lista de proveedor con solo Nombre y Precio borraria categoria, costo e impuesto).
+export interface ProductImportPatch {
+  name?: string;
+  barcode?: string;
+  categoryId?: string;
+  // Categoria nueva (se crea al guardar).
+  categoryName?: string;
+  taxId?: string;
+  price?: number;
+  cost?: number;
+  saleType?: SaleType;
+}
+
+export interface ProductImportChange {
+  label: string;
+  from: string;
+  to: string;
+}
 
 export interface ProductImportPreviewRow {
   rowNumber: number;
@@ -59,98 +88,53 @@ export interface ProductImportPreviewRow {
   matchedProductId: string | null;
   // El producto que coincidio estaba desactivado -- al confirmar se actualiza y se reactiva.
   reactivate: boolean;
+  // Solo en 'update': que se manda a guardar y como se muestra en la revision.
+  patch: ProductImportPatch;
+  changes: ProductImportChange[];
   errors: string[];
   // No bloquean la fila (se importa igual), solo avisan algo que conviene revisar.
   warnings: string[];
 }
 
-function cellText(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  const text = String(value).trim();
-  return text === '' ? null : text;
-}
-
-function cellNumber(value: unknown): number | null {
-  // Si la celda ya es numerica (formato "Numero" en Excel), exceljs entrega un number real --
-  // usarlo tal cual. Solo se parsea como texto con formato AR ("1.200,50") cuando la celda vino
-  // como texto: si acá se hiciera String(1200.5) y se le sacaran los puntos pensando que son
-  // separador de miles, "1200.5" se corromperia a 12005.
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-
-  const text = cellText(value);
-  if (text === null) return null;
-  const normalized = text.replace(/\./g, '').replace(',', '.'); // admite "1.200,50" ademas de "1200.50"
-  const parsed = Number(normalized);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-// Excel/exceljs entregan cada celda como Cell, no como valor plano -- se lee .value y se
-// castea con las funciones de arriba. eachRow con includeEmpty:false salta filas totalmente
-// vacias (ej. al final del archivo).
-export async function parseProductImportFile(file: File): Promise<ProductImportRawRow[]> {
-  // exceljs se importa via su build de browser (UMD), que esbuild solo expone como default
-  // export -- destructurar { Workbook } de la promesa del import da undefined y "new Workbook()"
-  // explota en runtime con "X is not a constructor" (el chequeo de tipos no lo detecta porque
-  // los .d.ts de exceljs listan Workbook como named export).
-  const { default: ExcelJS } = await import('exceljs');
-  const workbook = new ExcelJS.Workbook();
-  const buffer = await file.arrayBuffer();
-  await workbook.xlsx.load(buffer);
-
-  const sheet = workbook.worksheets[0];
-  if (!sheet) throw new Error('El archivo no tiene ninguna hoja.');
-
-  const rows: ProductImportRawRow[] = [];
-  sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    if (rowNumber === 1) return; // fila de encabezados
-
-    const values = row.values as unknown[]; // indice 0 vacio, las columnas arrancan en 1
-    const name = cellText(values[1]);
-    if (!name && !cellText(values[2]) && cellNumber(values[4]) === null) return; // fila vacia intermedia
-
-    rows.push({
-      rowNumber,
-      name: name ?? '',
-      barcode: cellText(values[2]),
-      categoryName: cellText(values[3]),
-      price: cellNumber(values[4]),
-      cost: cellNumber(values[5]),
-      saleTypeRaw: cellText(values[6]),
-      taxName: cellText(values[7]),
-      initialStock: cellNumber(values[8]),
-      trackStockRaw: cellText(values[9])
-    });
-  });
-
-  return rows;
-}
+const UNIT_WORDS = new Set(['unidad', 'unidades', 'unid', 'uni', 'un', 'u', 'unit', 'c u', 'cu', 'por unidad']);
+const WEIGHT_WORDS = new Set(['peso', 'por peso', 'pesable', 'kg', 'kgs', 'kilo', 'kilos', 'x kg', 'granel', 'weight']);
 
 function parseSaleType(raw: string | null, errors: string[]): SaleType {
   if (!raw) return 'unit';
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === 'unidad' || normalized === 'unit') return 'unit';
-  if (normalized === 'peso' || normalized === 'weight') return 'weight';
+  const normalized = normalizeText(raw);
+  if (UNIT_WORDS.has(normalized)) return 'unit';
+  if (WEIGHT_WORDS.has(normalized)) return 'weight';
   errors.push(`Tipo de venta no reconocido: "${raw}" (usar "Unidad" o "Peso")`);
   return 'unit';
 }
 
-function parseTrackStock(raw: string | null, errors: string[]): boolean {
-  if (!raw) return false;
-  const normalized = raw.trim().toLowerCase();
-  if (['si', 'sí', 'yes', 'true'].includes(normalized)) return true;
-  if (['no', 'false'].includes(normalized)) return false;
-  errors.push(`Valor no reconocido en "Trackea stock": "${raw}" (usar "Sí" o "No")`);
-  return false;
+const YES_WORDS = new Set(['si', 's', 'x', '1', 'yes', 'true', 'verdadero']);
+const NO_WORDS = new Set(['no', 'n', '0', 'false', 'falso']);
+
+function parseTrackStock(raw: string | null, fallback: boolean, errors: string[]): boolean {
+  if (!raw) return fallback;
+  const normalized = normalizeText(raw);
+  if (YES_WORDS.has(normalized)) return true;
+  if (NO_WORDS.has(normalized)) return false;
+  errors.push(`Valor no reconocido en "Controla stock": "${raw}" (usar "Sí" o "No")`);
+  return fallback;
 }
 
-function findCategoryId(name: string, categories: Category[]): string | null {
-  const match = categories.find((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase());
-  return match?.id ?? null;
+// Clave para comparar categorias: "BEBIDAS", "Bebida" y "bebidas" son la misma. Solo se saca
+// una "s" final (no "es": "carnes" -> "carne" coincide con "carne", pero "carn" no).
+export function categoryKey(name: string): string {
+  const normalized = normalizeText(name);
+  return normalized.length > 3 && normalized.endsWith('s') ? normalized.slice(0, -1) : normalized;
 }
 
-function findTaxId(name: string, taxes: { id: string; name: string }[]): string | null {
-  const match = taxes.find((t) => t.name.trim().toLowerCase() === name.trim().toLowerCase());
-  return match?.id ?? null;
+// Primero por nombre exacto (como siempre). Si no hay y el valor es un numero ("21", "21%",
+// "10,5"), por alicuota.
+function findTaxId(raw: string, taxes: { id: string; name: string; rate?: number }[]): string | null {
+  const byName = taxes.find((t) => normalizeText(t.name) === normalizeText(raw));
+  if (byName) return byName.id;
+  const { value: rate } = parseNumberCell(raw.replace('%', ''));
+  if (rate === null) return null;
+  return taxes.find((t) => t.rate === rate)?.id ?? null;
 }
 
 // Para matchear por nombre: "Milanesa  de Pollo " == "milanesa de pollo", "Jamón" == "jamon".
@@ -161,6 +145,78 @@ function normalizeName(name: string): string {
     .trim()
     .replace(/\s+/g, ' ')
     .toLowerCase();
+}
+
+// La base guarda precio/costo con 2 decimales: 1600.5 y 1600.50 son lo mismo, y 1600.504
+// (ej. resultado de una formula) se guardaria como 1600.50.
+function sameMoney(a: number, b: number): boolean {
+  return Math.round(a * 100) === Math.round(b * 100);
+}
+
+function formatMoney(value: number): string {
+  const decimals = Number.isInteger(value) ? 0 : 2;
+  return `$${value.toLocaleString('es-AR', { minimumFractionDigits: decimals, maximumFractionDigits: 2 })}`;
+}
+
+const SALE_TYPE_LABELS: Record<SaleType, string> = { unit: 'Unidad', weight: 'Peso' };
+
+interface ResolvedImportValues {
+  name: string;
+  barcode: string | null;
+  categoryId: string | null;
+  categoryName: string | null;
+  categoryIsNew: boolean;
+  taxId: string | null;
+  taxName: string | null;
+  price: number;
+  cost: number;
+  saleType: SaleType;
+}
+
+// Compara la fila contra el producto existente, considerando solo los campos que vinieron en
+// el archivo (columna asignada y celda con valor).
+function diffAgainstProduct(
+  raw: ProductImportRawRow,
+  values: ResolvedImportValues,
+  product: Product
+): { patch: ProductImportPatch; changes: ProductImportChange[] } {
+  const patch: ProductImportPatch = {};
+  const changes: ProductImportChange[] = [];
+
+  if (values.name !== product.name) {
+    patch.name = values.name;
+    changes.push({ label: 'Nombre', from: product.name, to: values.name });
+  }
+  if (values.barcode !== null && values.barcode !== product.barcode) {
+    patch.barcode = values.barcode;
+    changes.push({ label: 'Código', from: product.barcode ?? '—', to: values.barcode });
+  }
+  if (values.categoryName !== null) {
+    if (values.categoryIsNew) {
+      patch.categoryName = values.categoryName;
+      changes.push({ label: 'Categoría', from: product.categoryName ?? '—', to: `${values.categoryName} (nueva)` });
+    } else if (values.categoryId !== product.categoryId) {
+      patch.categoryId = values.categoryId!;
+      changes.push({ label: 'Categoría', from: product.categoryName ?? '—', to: values.categoryName });
+    }
+  }
+  if (values.taxId !== null && values.taxId !== product.taxId) {
+    patch.taxId = values.taxId;
+    changes.push({ label: 'Impuesto', from: product.taxName ?? '—', to: values.taxName ?? '' });
+  }
+  if (raw.price !== null && !sameMoney(values.price, product.price)) {
+    patch.price = values.price;
+    changes.push({ label: 'Precio', from: formatMoney(product.price), to: formatMoney(values.price) });
+  }
+  if (raw.cost !== null && !sameMoney(values.cost, product.cost)) {
+    patch.cost = values.cost;
+    changes.push({ label: 'Costo', from: formatMoney(product.cost), to: formatMoney(values.cost) });
+  }
+  if (raw.saleTypeRaw !== null && values.saleType !== product.saleType) {
+    patch.saleType = values.saleType;
+    changes.push({ label: 'Se vende por', from: SALE_TYPE_LABELS[product.saleType], to: SALE_TYPE_LABELS[values.saleType] });
+  }
+  return { patch, changes };
 }
 
 function describeProduct(product: Product): string {
@@ -176,7 +232,7 @@ export function buildProductImportPreview(
   rawRows: ProductImportRawRow[],
   products: Product[],
   categories: Category[],
-  taxes: { id: string; name: string }[]
+  taxes: { id: string; name: string; rate?: number }[]
 ): ProductImportPreviewRow[] {
   const seenBarcodes = new Map<string, number>(); // barcode -> primera fila donde aparecio
   const seenNames = new Map<string, number>(); // nombre normalizado -> primera fila sin codigo donde aparecio
@@ -189,32 +245,54 @@ export function buildProductImportPreview(
     productsByName.set(key, [...(productsByName.get(key) ?? []), product]);
   }
 
+  const categoriesByKey = new Map(categories.map((c) => [categoryKey(c.name), c] as const));
+
+  // Categorias nuevas escritas de varias formas en el archivo ("BEBIDAS", "Bebidas"): se crea
+  // una sola, con la forma que mas se repite.
+  const spellingCounts = new Map<string, Map<string, number>>();
+  for (const raw of rawRows) {
+    const name = raw.categoryName?.trim();
+    if (!name) continue;
+    const key = categoryKey(name);
+    if (categoriesByKey.has(key)) continue;
+    const counts = spellingCounts.get(key) ?? new Map<string, number>();
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    spellingCounts.set(key, counts);
+  }
+  const newCategoryNames = new Map<string, string>();
+  for (const [key, counts] of spellingCounts) {
+    newCategoryNames.set(key, [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0]);
+  }
+
   return rawRows.map((raw) => {
-    const errors: string[] = [];
+    const errors = Object.values(raw.cellErrors).filter((error): error is string => !!error);
     const warnings: string[] = [];
 
     const name = raw.name.trim();
     if (!name) errors.push('Falta el nombre');
 
     const price = raw.price ?? 0;
-    if (raw.price === null) errors.push('Falta el precio');
+    if (raw.price === null && !raw.cellErrors.price) errors.push('Falta el precio');
     else if (price < 0) errors.push('El precio no puede ser negativo');
 
     const cost = raw.cost ?? 0;
     if (cost < 0) errors.push('El costo no puede ser negativo');
 
     const saleType = parseSaleType(raw.saleTypeRaw, errors);
-    const trackStock = parseTrackStock(raw.trackStockRaw, errors);
+    const trackStock = parseTrackStock(raw.trackStockRaw, raw.trackStockDefault, errors);
 
     const initialStock = raw.initialStock ?? 0;
     if (initialStock < 0) errors.push('El stock inicial no puede ser negativo');
 
-    const categoryName = raw.categoryName;
-    const categoryId = categoryName ? findCategoryId(categoryName, categories) : null;
+    const rawCategory = raw.categoryName?.trim() || null;
+    const existingCategory = rawCategory ? categoriesByKey.get(categoryKey(rawCategory)) : undefined;
+    const categoryId = existingCategory?.id ?? null;
+    const categoryName = existingCategory?.name ?? (rawCategory ? newCategoryNames.get(categoryKey(rawCategory))! : null);
     const categoryIsNew = categoryName !== null && categoryId === null;
 
     const taxName = raw.taxName;
     const taxId = taxName ? findTaxId(taxName, taxes) : null;
+    if (taxName && !taxId) warnings.push(`Impuesto "${taxName}" no encontrado: se ignora`);
 
     const barcode = raw.barcode;
     let matched: Product | null = null;
@@ -270,7 +348,19 @@ export function buildProductImportPreview(
       }
     }
 
-    const action: ProductImportRowAction = errors.length > 0 ? 'error' : matched ? 'update' : 'create';
+    let action: ProductImportRowAction = errors.length > 0 ? 'error' : matched ? 'update' : 'create';
+    let patch: ProductImportPatch = {};
+    let changes: ProductImportChange[] = [];
+    if (action === 'update') {
+      const taxNameResolved = taxId ? (taxes.find((t) => t.id === taxId)?.name ?? taxName) : null;
+      ({ patch, changes } = diffAgainstProduct(
+        raw,
+        { name, barcode, categoryId, categoryName, categoryIsNew, taxId, taxName: taxNameResolved, price, cost, saleType },
+        matched!
+      ));
+      if (!matched!.active) changes.push({ label: 'Estado', from: 'Desactivado', to: 'Activo' });
+      if (changes.length === 0) action = 'unchanged';
+    }
 
     return {
       rowNumber: raw.rowNumber,
@@ -287,12 +377,51 @@ export function buildProductImportPreview(
       initialStock,
       trackStock,
       action,
-      matchedProductId: action === 'update' ? matched!.id : null,
+      matchedProductId: action === 'update' || action === 'unchanged' ? matched!.id : null,
       reactivate: action === 'update' && !matched!.active,
+      patch,
+      changes,
       errors,
       warnings
     };
   });
+}
+
+// Fila de la vista previa -> elemento de p_rows para la RPC import_products. En update solo van
+// las claves de los campos que cambian (ver ProductImportPatch).
+export function buildImportPayload(row: ProductImportPreviewRow): Record<string, unknown> {
+  if (row.action === 'create') {
+    return {
+      row_number: row.rowNumber,
+      action: 'create',
+      name: row.name,
+      barcode: row.barcode,
+      ...(row.categoryIsNew ? { category_name: row.categoryName } : row.categoryId ? { category_id: row.categoryId } : {}),
+      tax_id: row.taxId,
+      price: row.price,
+      cost: row.cost,
+      sale_type: row.saleType,
+      track_stock: row.trackStock,
+      initial_stock: row.initialStock
+    };
+  }
+
+  const { patch } = row;
+  const payload: Record<string, unknown> = {
+    row_number: row.rowNumber,
+    action: 'update',
+    product_id: row.matchedProductId,
+    reactivate: row.reactivate
+  };
+  if (patch.name !== undefined) payload['name'] = patch.name;
+  if (patch.barcode !== undefined) payload['barcode'] = patch.barcode;
+  if (patch.categoryName !== undefined) payload['category_name'] = patch.categoryName;
+  else if (patch.categoryId !== undefined) payload['category_id'] = patch.categoryId;
+  if (patch.taxId !== undefined) payload['tax_id'] = patch.taxId;
+  if (patch.price !== undefined) payload['price'] = patch.price;
+  if (patch.cost !== undefined) payload['cost'] = patch.cost;
+  if (patch.saleType !== undefined) payload['sale_type'] = patch.saleType;
+  return payload;
 }
 
 export async function buildProductImportTemplate(): Promise<Blob> {

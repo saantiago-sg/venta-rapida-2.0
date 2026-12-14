@@ -1,4 +1,5 @@
 import { SaleListItem } from './models';
+import { triggerDownload } from '../../../shared/utils/download';
 
 const HEADERS = ['#', 'Fecha', 'Cliente', 'Medio de pago', 'Total', 'Estado'];
 
@@ -42,15 +43,6 @@ function dateRangeFilenamePart(dateFrom: string | null, dateTo: string | null): 
 
 function exportFilename(dateFrom: string | null, dateTo: string | null, extension: string): string {
   return `ventas_${dateRangeFilenamePart(dateFrom, dateTo)}.${extension}`;
-}
-
-function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
 }
 
 function csvCell(value: string | number): string {

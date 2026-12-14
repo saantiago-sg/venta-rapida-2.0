@@ -58,6 +58,17 @@
         styleClass="flex-1 sm:flex-initial"
       />
       <p-button
+        label="Exportar"
+        icon="pi pi-download"
+        [outlined]="true"
+        [disabled]="!canManageProducts() || exportCount() === 0"
+        [loading]="exporting()"
+        (onClick)="onExport()"
+        [pTooltip]="canManageProducts() ? exportTooltip() : 'No tenés permiso para gestionar productos'"
+        tooltipPosition="bottom"
+        styleClass="flex-1 sm:flex-initial"
+      />
+      <p-button
         label="Nuevo producto"
         icon="pi pi-plus"
         [disabled]="!canManageProducts()"

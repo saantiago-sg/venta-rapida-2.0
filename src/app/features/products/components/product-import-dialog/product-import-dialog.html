@@ -3,32 +3,25 @@
   (visibleChange)="visibleChange.emit($event)"
   [modal]="true"
   appendTo="body"
-  [style]="{ width: '640px', maxWidth: '95vw' }"
+  [style]="{ maxWidth: '95vw' }"
   header="Importar productos"
   (onHide)="onHide()"
 >
   @switch (step()) {
     @case ('upload') {
-      <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-4 w-[min(592px,calc(95vw-3rem))]">
         <p class="text-sm text-text-secondary">
-          Subí un archivo Excel (.xlsx) con tus productos. Si tenés dudas del formato, descargá
-          la plantilla primero.
+          Subí tu lista de productos como la tengas (.xlsx o .csv). En el paso siguiente te
+          ayudamos a acomodar las columnas.
         </p>
-
-        <p-button
-          label="Descargar plantilla"
-          icon="pi pi-download"
-          [outlined]="true"
-          styleClass="w-fit"
-          (onClick)="onDownloadTemplate()"
-        />
 
         <div class="border-2 border-dashed border-border rounded-xl p-6 flex flex-col items-center gap-2 text-center">
           <i class="pi pi-file-excel text-2xl text-text-secondary"></i>
           <label class="text-sm text-brand font-medium cursor-pointer hover:underline">
             Elegir archivo
-            <input type="file" accept=".xlsx" class="hidden" [disabled]="parsing()" (change)="onFileSelected($event)" />
+            <input type="file" accept=".xlsx,.csv,.xls" class="hidden" [disabled]="parsing()" (change)="onFileSelected($event)" />
           </label>
+          <p class="text-xs text-text-secondary">Hasta {{ maxRows | number }} productos por archivo.</p>
           @if (parsing()) {
             <p class="text-xs text-text-secondary">Leyendo archivo…</p>
           }
@@ -37,26 +30,174 @@
         @if (parseErrorMessage()) {
           <p class="text-sm text-error">{{ parseErrorMessage() }}</p>
         }
+
+        <button type="button" class="text-xs text-text-secondary hover:text-text hover:underline w-fit" (click)="onDownloadTemplate()">
+          <i class="pi pi-download text-xs mr-1"></i>¿Preferís partir de una plantilla? Descargala acá
+        </button>
+      </div>
+    }
+
+    @case ('mapping') {
+      <div class="flex flex-col gap-4 w-[min(1100px,calc(95vw-3rem))]">
+        <div class="flex flex-wrap items-end gap-4">
+          @if (sheets().length > 1) {
+            <div class="flex flex-col gap-1">
+              <label class="text-xs text-text-secondary">Hoja</label>
+              <p-select
+                [options]="sheetOptions()"
+                optionLabel="label"
+                optionValue="value"
+                [ngModel]="sheetIndex()"
+                (ngModelChange)="onSheetChange($event)"
+                styleClass="w-52"
+                appendTo="body"
+              />
+            </div>
+          }
+          <div class="flex flex-col gap-1">
+            <label class="text-xs text-text-secondary">Los encabezados están en la</label>
+            <p-select
+              [options]="headerRowOptions()"
+              optionLabel="label"
+              optionValue="value"
+              [ngModel]="headerRow()"
+              (ngModelChange)="onHeaderRowChange($event)"
+              styleClass="w-36"
+              appendTo="body"
+            />
+          </div>
+        </div>
+
+        @if (redetectNotice()) {
+          <p class="text-xs text-info">Volvimos a detectar las columnas para la nueva hoja/fila: revisá la asignación.</p>
+        }
+        @for (warning of mappingWarnings(); track warning) {
+          <p class="text-xs text-warning"><i class="pi pi-exclamation-triangle text-xs mr-1"></i>{{ warning }}</p>
+        }
+
+        <div class="max-h-96 overflow-y-auto border border-border rounded-lg">
+          <table class="w-full text-sm">
+            <thead class="sticky top-0 bg-card z-10">
+              <tr class="text-left text-xs text-text-secondary border-b border-border">
+                <th class="px-3 py-2 w-12">Col.</th>
+                <th class="px-3 py-2">Encabezado en tu archivo</th>
+                <th class="px-3 py-2">Ejemplos</th>
+                <th class="px-3 py-2 w-60">Campo en VentaRapida</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (column of columns(); track column.index) {
+                <tr class="border-b border-border last:border-0">
+                  <td class="px-3 py-2 text-text-secondary tabular-nums">{{ column.letter }}</td>
+                  <td class="px-3 py-2 font-medium">
+                    {{ column.header ?? '(sin título)' }}
+                  </td>
+                  <td class="px-3 py-2 text-xs text-text-secondary max-w-64 truncate" [title]="column.samples.join(' · ')">
+                    {{ column.samples.length > 0 ? column.samples.join(' · ') : '—' }}
+                  </td>
+                  <td class="px-3 py-2">
+                    <div class="flex items-center gap-2">
+                      <p-select
+                        [options]="fieldOptions"
+                        optionLabel="label"
+                        optionValue="value"
+                        [ngModel]="mapping()[column.index] ?? null"
+                        (ngModelChange)="onFieldChange(column.index, $event)"
+                        styleClass="w-48"
+                        appendTo="body"
+                      />
+                      @if (autoDetected().has(column.index)) {
+                        <i class="pi pi-sparkles text-xs text-brand" title="Detectado automáticamente"></i>
+                      }
+                    </div>
+                  </td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="4" class="px-3 py-6 text-center text-text-secondary">La hoja no tiene datos.</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+
+        @if (titleRowCount() > 0) {
+          <label class="flex items-start gap-2 text-sm cursor-pointer">
+            <p-checkbox [binary]="true" [ngModel]="useTitleRows()" (ngModelChange)="useTitleRows.set($event)" />
+            <span>
+              Usar las filas de título como categoría
+              <span class="block text-xs text-text-secondary">
+                Encontramos {{ titleRowCount() }} fila(s) con un solo texto (ej. "BEBIDAS"): los productos de
+                abajo toman ese nombre como categoría, salvo que tengan una propia.
+              </span>
+            </span>
+          </label>
+        }
+
+        @if (parseErrorMessage()) {
+          <p class="text-sm text-error">{{ parseErrorMessage() }}</p>
+        }
+
+        <div class="flex items-center gap-2 justify-end pt-2 border-t border-border">
+          @if (missingFields().length > 0) {
+            <p class="text-xs text-error mr-auto">Falta asignar: {{ missingFields().join(' y ') }}.</p>
+          }
+          <p-button label="Volver" [outlined]="true" [disabled]="parsing()" (onClick)="onBackToUpload()" />
+          <p-button
+            label="Continuar"
+            icon="pi pi-arrow-right"
+            iconPos="right"
+            [loading]="parsing()"
+            [disabled]="missingFields().length > 0"
+            (onClick)="onContinueToPreview()"
+          />
+        </div>
       </div>
     }
 
     @case ('preview') {
-      <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-4 w-[min(1100px,calc(95vw-3rem))]">
         <div class="flex flex-wrap gap-2 text-xs">
           <span class="px-2.5 py-1 rounded-full bg-success/10 text-success font-medium">{{ createCount() }} para crear</span>
           <span class="px-2.5 py-1 rounded-full bg-info/10 text-info font-medium">{{ updateCount() }} para actualizar</span>
+          @if (unchangedCount() > 0) {
+            <span class="px-2.5 py-1 rounded-full bg-border/40 text-text-secondary font-medium">{{ unchangedCount() }} sin cambios</span>
+          }
           @if (errorCount() > 0) {
             <span class="px-2.5 py-1 rounded-full bg-error/10 text-error font-medium">{{ errorCount() }} con error</span>
           }
+          @if (ignoredRowCount() > 0) {
+            <span class="px-2.5 py-1 rounded-full bg-border/40 text-text-secondary font-medium">
+              {{ ignoredRowCount() }} fila(s) ignorada(s) (títulos o totales)
+            </span>
+          }
+          <p-select
+            class="ml-auto"
+            [options]="previewFilterOptions"
+            optionLabel="label"
+            optionValue="value"
+            [ngModel]="previewFilter()"
+            (ngModelChange)="previewFilter.set($event)"
+            size="small"
+            appendTo="body"
+          />
         </div>
 
+        @if (newCategoryNames().length > 0) {
+          <p class="text-xs text-text-secondary">
+            Se crearán {{ newCategoryNames().length }} categoría(s) nueva(s): {{ newCategoryNames().join(', ') }}.
+          </p>
+        }
+
         <div class="max-h-96 overflow-y-auto border border-border rounded-lg">
-          <p-table [value]="previewRows()" dataKey="rowNumber">
+          <p-table [value]="visiblePreviewRows()" dataKey="rowNumber" [paginator]="visiblePreviewRows().length > 50" [rows]="50">
             <ng-template pTemplate="header">
               <tr>
                 <th class="w-14">Fila</th>
                 <th>Nombre</th>
+                <th>Categoría</th>
                 <th class="text-right">Precio</th>
+                <th class="text-right">Costo</th>
                 <th class="w-32">Acción</th>
               </tr>
             </ng-template>
@@ -65,8 +206,12 @@
                 <td class="tabular-nums">{{ row.rowNumber }}</td>
                 <td>
                   {{ row.name || '—' }}
-                  @if (row.categoryIsNew) {
-                    <span class="text-xs text-text-secondary">(categoría nueva: {{ row.categoryName }})</span>
+                  @if (row.action === 'update') {
+                    <p class="text-xs text-info">
+                      @for (change of row.changes; track change.label; let last = $last) {
+                        {{ change.label }}: <span class="line-through opacity-70">{{ change.from }}</span> → {{ change.to }}{{ last ? '' : ' · ' }}
+                      }
+                    </p>
                   }
                   @if (row.errors.length > 0) {
                     <p class="text-xs text-error">{{ row.errors.join(' · ') }}</p>
@@ -75,7 +220,14 @@
                     <p class="text-xs text-warning">{{ row.warnings.join(' · ') }}</p>
                   }
                 </td>
+                <td class="text-xs">
+                  {{ row.categoryName ?? '—' }}
+                  @if (row.categoryIsNew) {
+                    <span class="text-brand">(nueva)</span>
+                  }
+                </td>
                 <td class="text-right tabular-nums">${{ row.price | number: '1.2-2' }}</td>
+                <td class="text-right tabular-nums text-text-secondary">${{ row.cost | number: '1.2-2' }}</td>
                 <td>
                   @switch (row.action) {
                     @case ('create') {
@@ -84,10 +236,20 @@
                     @case ('update') {
                       <span class="text-xs font-medium text-info">{{ row.reactivate ? 'Actualizar (reactivar)' : 'Actualizar' }}</span>
                     }
+                    @case ('unchanged') {
+                      <span class="text-xs font-medium text-text-secondary">Sin cambios</span>
+                    }
                     @case ('error') {
                       <span class="text-xs font-medium text-error">Error</span>
                     }
                   }
+                </td>
+              </tr>
+            </ng-template>
+            <ng-template pTemplate="emptymessage">
+              <tr>
+                <td colspan="6" class="text-center text-sm text-text-secondary py-6">
+                  {{ previewFilter() === 'errors' ? 'No hay filas con error.' : 'No hay nada para mostrar con este filtro.' }}
                 </td>
               </tr>
             </ng-template>
@@ -99,8 +261,11 @@
           <p class="text-xs text-text-secondary text-center">Procesando {{ commitProgress() }} de {{ validRowCount() }}…</p>
         }
 
-        <div class="flex gap-2 justify-end pt-2 border-t border-border">
-          <p-button label="Volver" [outlined]="true" [disabled]="committing()" (onClick)="onBackToUpload()" />
+        <div class="flex items-center gap-2 justify-end pt-2 border-t border-border">
+          @if (validRowCount() === 0 && unchangedCount() > 0 && errorCount() === 0) {
+            <p class="text-xs text-text-secondary mr-auto">El archivo no tiene cambios respecto de lo que ya está cargado.</p>
+          }
+          <p-button label="Volver" [outlined]="true" [disabled]="committing()" (onClick)="onBackToMapping()" />
           <p-button
             label="Confirmar importación"
             [loading]="committing()"
@@ -112,11 +277,14 @@
     }
 
     @case ('result') {
-      <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-4 w-[min(592px,calc(95vw-3rem))]">
         <div class="flex flex-col items-center gap-2 text-center py-2">
           <i class="pi pi-check-circle text-3xl text-success"></i>
           <p class="text-sm text-text">
             {{ createdCount() }} producto(s) creado(s), {{ updatedCount() }} actualizado(s)
+            @if (unchangedCount() > 0) {
+              , {{ unchangedCount() }} sin cambios
+            }
             @if (failedResults().length > 0) {
               , {{ failedResults().length }} con error
             }

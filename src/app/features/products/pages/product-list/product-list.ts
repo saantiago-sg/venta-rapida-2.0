@@ -29,6 +29,8 @@ import { formatLocalDate, parseLocalDate } from '../../../../shared/utils/date';
 import { isExpired, isExpiringSoon } from '../../../../shared/utils/expiration';
 import { TaxesStore } from '../../../settings/state/taxes.store';
 import { ProductImportDialog } from '../../components/product-import-dialog/product-import-dialog';
+import { buildProductExport, exportableProducts, productExportFilename } from '../../data-access/product-export';
+import { triggerDownload } from '../../../../shared/utils/download';
 import { Product } from '../../data-access/models';
 import { ProductInComboError } from '../../data-access/product.repository';
 import { CategoriesStore } from '../../state/categories.store';
@@ -99,6 +101,7 @@ export class ProductList {
   private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
 
   protected readonly importDialogVisible = signal(false);
+  protected readonly exporting = signal(false);
   private readonly fb = inject(FormBuilder);
   private readonly authStore = inject(AuthStore);
   private readonly confirmationService = inject(ConfirmationService);
@@ -165,6 +168,29 @@ export class ProductList {
       return !!normalized && (normalized.name.includes(query) || (normalized.barcode?.includes(query) ?? false));
     });
   });
+
+  // Exporta lo que esta filtrado en pantalla (categoria/busqueda), sin desactivados ni combos.
+  private readonly productsToExport = computed(() => exportableProducts(this.filteredProducts()));
+  protected readonly exportCount = computed(() => this.productsToExport().length);
+  protected readonly exportTooltip = computed(() => {
+    const skipped = this.filteredProducts().length - this.exportCount();
+    const base = `Descarga en Excel los ${this.exportCount()} productos de la lista`;
+    return skipped > 0 ? `${base} (sin desactivados ni combos)` : base;
+  });
+
+  protected async onExport(): Promise<void> {
+    this.exporting.set(true);
+    try {
+      const blob = await buildProductExport(this.productsToExport());
+      triggerDownload(blob, productExportFilename());
+    } catch (err) {
+      console.error('No se pudo exportar', err);
+      // Mismo aviso descartable que usa eliminar: es el unico mensaje de error a nivel pagina.
+      this.deleteError.set('No se pudo generar el Excel. Probá de nuevo.');
+    } finally {
+      this.exporting.set(false);
+    }
+  }
 
   protected onSearchChange(value: string): void {
     this.searchQuery.set(value);
